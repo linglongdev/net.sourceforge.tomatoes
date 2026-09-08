@@ -1,0 +1,120 @@
+version: "1"
+
+package:
+  id: net.sourceforge.tomatoes
+  name: tomatoes
+  version: 1.55.0.1
+  kind: app
+  description: |
+    I Have No Tomatoes is an extreme leisure time activity idea of which
+    culminates in the following question: How many tomatoes can you smash
+    in ten short minutes? It features solid game play with beautiful
+    OpenGL API driven isometric 3d graphics and nice music.
+
+command:
+  - /opt/apps/net.sourceforge.tomatoes/files/bin/tomatoes
+
+base: org.deepin.base/25.2.2
+
+sources:
+  - kind: archive
+    url: https://share.cicd.getdeepin.org/ziggy-pool/linyaps-apps-packaging-CI/25M8.top500-init.stage-1.sysRepo/tomatoes_1.55.orig.tar.gz
+    digest: f524b7f4a54d15988da09e0d28cd7eb2d54d54608e44a6e483bd8e979792e1a1
+  - kind: archive
+    url: https://share.cicd.getdeepin.org/ziggy-pool/linyaps-apps-packaging-CI/25M8.top500-init.stage-1.sysRepo/tomatoes_1.55-10.debian.tar.xz
+    digest: 5af4f29da0fe06c5e4d24bf46599e45ba34cd1d9e50957ab7e880121d204f085
+
+buildext:
+  apt:
+    build_depends:
+      - build-essential
+      - patch
+      - pkg-config
+      - libsdl1.2-dev
+      - libsdl-image1.2-dev
+      - libsdl-mixer1.2-dev
+      - libgl1-mesa-dev
+      - libglu1-mesa-dev
+    depends:
+      - libsdl1.2debian
+      - libsdl-image1.2
+      - libsdl-mixer1.2
+      - libgl1
+      - libglu1-mesa
+      - libgl1-mesa-dri
+
+build: |
+  set -e
+  SRC=/project/linglong/sources/tomatoes_1.55.orig.tar.gz/tomatoes-1.55
+  DEB=/project/linglong/sources/tomatoes_1.55-10.debian.tar.xz/debian
+
+  cd $SRC
+
+  # Apply the Debian patch series (modern compiler + usability fixes)
+  if [ -f $DEB/patches/series ]; then
+    for p in $(cat $DEB/patches/series); do
+      echo "=== applying $p ==="
+      (cd $SRC && patch -p1 < $DEB/patches/$p) || \
+      (cd $SRC/.. && patch -p1 < $DEB/patches/$p) || \
+      (cd $SRC && patch -p0 < $DEB/patches/$p) || true
+    done
+  fi
+
+  # Point the game data dirs at the linglong read-only app files location.
+  # NB: the game copies MPK_DIR "tomatoes.mpk" into a 64-byte char[] (mpk_file);
+  # a path deeper than .../files/... overflows it (corrupting mode ->
+  # "Unable to load the icon!"), so we install the data directly under the
+  # app files root to keep the stored path well under 64 bytes.
+  APP=/opt/apps/net.sourceforge.tomatoes/files
+  sed -i "s|^MPKDIR = .*|MPKDIR = $APP/|" makefile
+  sed -i "s|^MUSICDIR = .*|MUSICDIR = $APP/music/|" makefile
+  sed -i "s|^CONFIGDIR = .*|CONFIGDIR = $APP/|" makefile
+
+  # debian patch 08 empties the makefile CFLAGS/LDFLAGS; provide them here.
+  export CFLAGS="-O2 $(sdl-config --cflags)"
+  export CPPFLAGS='-O2 -DVERSION=\"v1.55\"'
+  export LDFLAGS="$(sdl-config --libs) -lSDL_image -lSDL_mixer -lGL -lGLU"
+
+  # Build the real game binary
+  make -j$(nproc) CC=g++
+  install -d $PREFIX/libexec
+  install -m 0755 tomatoes $PREFIX/libexec/tomatoes
+
+  # Launcher wrapper: force Mesa software GL. In the GPU-less CI the default
+  # driver selection falls back to zink and aborts with "ZINK: failed to
+  # choose pdev"; pinning llvmpipe makes the game run under Xvfb/GLX.
+  install -d $PREFIX/bin
+  cat > $PREFIX/bin/tomatoes <<'WRAP'
+  #!/bin/sh
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export GALLIUM_DRIVER=llvmpipe
+  exec /opt/apps/net.sourceforge.tomatoes/files/libexec/tomatoes "$@"
+  WRAP
+  chmod 0755 $PREFIX/bin/tomatoes
+
+  # Game data (short install path, see note above)
+  install -d $PREFIX/music
+  install -m 0644 tomatoes.mpk $PREFIX/tomatoes.mpk
+  install -m 0644 config.cfg $PREFIX/config.cfg
+  cp -a music/* $PREFIX/music/
+
+  # Launcher metadata
+  install -d $PREFIX/share/applications \
+             $PREFIX/share/icons/hicolor/48x48/apps \
+             $PREFIX/share/icons/hicolor/scalable/apps
+  install -m 0644 icon.png $PREFIX/share/icons/hicolor/48x48/apps/tomatoes.png
+
+  cat > $PREFIX/share/applications/net.sourceforge.tomatoes.desktop <<'DESK'
+  [Desktop Entry]
+  Type=Application
+  Name=I Have No Tomatoes
+  Comment=How many tomatoes can you smash in ten short minutes?
+  Exec=tomatoes
+  Icon=tomatoes
+  Categories=Game;ArcadeGame;
+  Keywords=game;
+  DESK
+  chmod 0644 $PREFIX/share/applications/net.sourceforge.tomatoes.desktop
+
+  echo "=== installed files ==="
+  find $PREFIX -maxdepth 6 \( -type f -o -type l \) | sort
